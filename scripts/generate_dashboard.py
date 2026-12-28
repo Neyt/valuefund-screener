@@ -6,7 +6,7 @@ Run:  python generate_dashboard.py [--no-browser]
 """
 
 import sqlite3, json, os, sys
-from datetime import datetime
+from datetime import datetime, date
 
 import sys as _sys_
 if _sys_.platform.startswith("linux"):
@@ -16,6 +16,10 @@ else:
 DB_PATH   = os.path.join(BASE_DIR, "database", "stocks.db")
 HTML_PATH = os.path.join(BASE_DIR, "database", "index.html")
 BRAND     = "valuefund.substack.com"
+# 2026-12-28: same freshness rule as the published screener (screener_quality.MAX_AGE_DAYS).
+# Rows older than this are tickers that stopped quoting or left the universe; showing their
+# old grade as current is misleading. They stay in stocks.db, only the dashboard hides them.
+MAX_AGE_DAYS = 30
 
 # ── DB ────────────────────────────────────────────────────────────────────────
 def fetch_all_stocks():
@@ -26,6 +30,21 @@ def fetch_all_stocks():
     rows = [dict(r) for r in c.fetchall()]
     conn.close()
     return rows
+
+def drop_stale(rows, max_age=None):
+    """Split rows into (fresh, n_stale) by analysis_date age. Unparseable dates count as stale."""
+    max_age = MAX_AGE_DAYS if max_age is None else max_age
+    today, fresh, stale = date.today(), [], 0
+    for r in rows:
+        try:
+            age = (today - date.fromisoformat((r.get('analysis_date') or '')[:10])).days
+        except ValueError:
+            age = None
+        if age is None or age > max_age:
+            stale += 1
+        else:
+            fresh.append(r)
+    return fresh, stale
 
 def dedup_stocks(rows):
     """Keep the highest-promise_score entry per ticker."""
@@ -62,6 +81,7 @@ def generate_html_index():
     orig_count  = len(raw_rows)
     rows        = dedup_stocks(raw_rows)
     dedup_count = orig_count - len(rows)
+    rows, stale_count = drop_stale(rows)
 
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
 
@@ -637,7 +657,7 @@ setGrade('A');
         f.write(html)
 
     print(f'Dashboard written: {HTML_PATH}')
-    print(f'Total stocks: {len(stocks)} | Duplicates removed: {dedup_count}')
+    print(f'Total stocks: {len(stocks)} | Duplicates removed: {dedup_count} | Stale (>{MAX_AGE_DAYS}d) hidden: {stale_count}')
     print(f'Grade breakdown: {grade_counts}')
     return HTML_PATH
 

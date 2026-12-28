@@ -11,7 +11,7 @@ Key features:
 - Staleness filter: skip recently-analyzed stocks unless price moved >X%
 - Full audit trail with timestamps
 """
-import json, os, re, sqlite3, threading
+import json, os, re, sqlite3, threading, time
 _reg_lock = threading.Lock()
 from datetime import datetime, timedelta
 
@@ -103,10 +103,26 @@ def _save(reg):
     global _cache_stamp, _cache_data
     os.makedirs(os.path.dirname(REGISTRY_PATH), exist_ok=True)
     with _file_lock:
-        tmp = REGISTRY_PATH + ".tmp"
+        # 2026-12-26: temporal unico por proceso e hilo + reintento. En Windows os.replace falla con
+        # WinError 5 si otro proceso tiene abierto el destino (corrida abortada el 10-sep-2026).
+        tmp = f"{REGISTRY_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, 'w') as f:
             json.dump(reg, f, indent=2)
-        os.replace(tmp, REGISTRY_PATH)
+        last = None
+        for attempt in range(6):
+            try:
+                os.replace(tmp, REGISTRY_PATH)
+                last = None
+                break
+            except PermissionError as e:
+                last = e
+                time.sleep(0.05 * (2 ** attempt))   # 50 ms ... 1600 ms (3,15 s en total)
+        if last is not None:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise last
     # The object we just wrote IS the current on-disk state — adopt it as the
     # cache instead of forcing the next reader to re-parse 940 KB.
     with _cache_lock:

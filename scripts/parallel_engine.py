@@ -229,6 +229,14 @@ def safe_insert(data: dict, report_path: str):
 
 
 # ── Worker function ───────────────────────────────────────────────────────────
+def _record(fn, *a):
+    """2026-12-26: la bitacora (skip_registry) nunca debe tumbar el analisis de una accion."""
+    try:
+        fn(*a)
+    except Exception as e:
+        tprint(f"  [warn] skip_registry {getattr(fn, '__name__', fn)} fallo: {str(e)[:120]}")
+
+
 def analyze_one(ticker: str, exchange: str, notes: str, worker_id: int) -> dict:
     """
     Fetch + analyze one stock. Returns result dict.
@@ -249,7 +257,7 @@ def analyze_one(ticker: str, exchange: str, notes: str, worker_id: int) -> dict:
         elapsed = time.time() - t0
 
         if data:
-            record_success(ticker)
+            _record(record_success, ticker)
             rpt   = generate_markdown_report(data)
             rpath = save_report(ticker, rpt)
             safe_insert(data, rpath)
@@ -271,18 +279,18 @@ def analyze_one(ticker: str, exchange: str, notes: str, worker_id: int) -> dict:
         else:
             err = err or 'unknown'
             if is_filter_verdict(err):
-                record_filtered(ticker, err)       # screening verdict, not dead
+                _record(record_filtered, ticker, err)       # screening verdict, not dead
             elif is_transient(err):
-                record_transient(ticker, err)      # infra fault, not dead
+                _record(record_transient, ticker, err)      # infra fault, not dead
             else:
-                record_failure(ticker, err)
+                _record(record_failure, ticker, err)
             result.update(status='skip', reason=err, elapsed=elapsed)
 
     except Exception as e:
         if is_transient(str(e)):
-            record_transient(ticker, str(e)[:80])
+            _record(record_transient, ticker, str(e)[:80])
         else:
-            record_failure(ticker, str(e)[:80])
+            _record(record_failure, ticker, str(e)[:80])
         result.update(status='error', reason=str(e)[:80], elapsed=time.time()-t0)
 
     # Per-worker rate limiting
@@ -630,7 +638,12 @@ def _run_batch(queue: list, workers: int) -> dict:
             for i, (t, e, n) in enumerate(queue)
         }
         for future in as_completed(futures):
-            res = future.result()
+            _t, _e, _n = futures[future]
+            try:
+                res = future.result()
+            except Exception as exc:   # 2026-12-26: un trabajador que falla cuenta como 1 error, no aborta el lote
+                res = {'ticker': _t, 'exchange': _e, 'status': 'error',
+                       'worker': -1, 'elapsed': 0.0, 'reason': str(exc)[:120]}
             results.append(res)
             prog.update(res)
 
